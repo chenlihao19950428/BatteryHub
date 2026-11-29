@@ -2,6 +2,7 @@
 
 *Formerly **Wireless Battery**. Version 1.1.0 renamed the app; an update keeps your settings, startup choice and battery history.*
 
+*Current version: **1.1.2** — see the [latest release](https://github.com/ekmope/BatteryHub/releases/latest).*
 [![Star on GitHub](https://img.shields.io/github/stars/ekmope/BatteryHub?style=flat&logo=github&label=Star)](https://github.com/ekmope/BatteryHub)
 [![Share on Reddit](https://img.shields.io/badge/Reddit-Share-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fekmope%2FBatteryHub&title=BatteryHub%3A%20battery%20levels%20of%20your%20wireless%20devices%20on%20the%20Windows%20taskbar)
 [![Help translate](https://img.shields.io/badge/Help-translate-6F42C1?logo=googletranslate&logoColor=white)](https://github.com/ekmope/BatteryHub/tree/main/lang)
