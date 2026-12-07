@@ -28,6 +28,10 @@
 // Sources: github.com/nvalis/nape_pro (docs/protocol-reference.md, src/nape_cli/receiver.py, checked
 // on a real D026), github.com/gtun/KeychronNapeBatteryWidget (src/nape_battery.py) and
 // github.com/ky0209/NapeBar. The same request works on the Nape Pro's own USB cable PID (3434:0440).
+// The JZ M5 (JD Jingzao) ships with the "Wireless Link-KM" receiver (362D:D107) running the same
+// 8k firmware: FFC1:0001, unnumbered 64-byte reports, B3 06 returns the base info with the power
+// byte at payload 19, and B5 03 lists one mouse slot (vid 362D, pid D20F = the mouse's own id).
+//
 // Mice on the Ultra-Link 8K receiver (3434:D028) use the Launcher's default "8k" protocol on the
 // vendor collection FFC1:0001 (the Launcher's "mouse" collection; numbered 64-byte reports). Report
 // B5 [03] asks the receiver for its slots ([03] then vid LE16, pid LE16, status x3, 1 = connected),
@@ -267,6 +271,20 @@ constexpr USHORT kUltraLink8k = 0xD028;  // Keychron Ultra-Link 8K receiver
 constexpr BYTE kUltraReceiverReport = 0xB5;
 constexpr BYTE kUltraMouseReport = 0xB3;
 
+// Receivers whose mouse speaks the Launcher "8k" protocol on FFC1:0001 (Launcher workMode 1, 2.4G).
+// The JZ M5 mouse (JD Jingzao, sold with the "Wireless Link-KM" 2.4 GHz receiver 362D:D107) uses the
+// same Keychron/Wukong 8k firmware: B3 06 answers with the base info whose payload byte 19 is
+// [bit7 = charging][bits 0-6 = battery %]. Checked on a real D107: one mouse slot, pid D20F.
+struct UltraLinkReceiver {
+    USHORT vid;
+    USHORT pid;
+    const wchar_t* name;  // nullptr: use the HID product string
+};
+constexpr UltraLinkReceiver kUltraLinkReceivers[] = {
+    {0x3434, 0xD028, nullptr},
+    {0x362D, 0xD107, L"JZ M5 Wireless"},
+};
+
 // Sends report `id` [cmd] on the FFC1 collection and waits up to 600 ms for an input report whose
 // first payload byte (after the report id) is cmd; other reports on the channel are skipped.
 bool UltraQuery(HidDev& d, BYTE id, BYTE cmd, std::vector<BYTE>& r) {
@@ -284,32 +302,34 @@ bool UltraQuery(HidDev& d, BYTE id, BYTE cmd, std::vector<BYTE>& r) {
 
 // 8K mouse on the Ultra-Link 8K receiver (Launcher protocol "8k" on FFC1:0001).
 void PollUltraLink(PollContext& ctx) {
-    for (const HidColl* c : ctx.Find(0x3434, kUltraLink8k, [](const HidColl& c) { return c.page() == 0xFFC1 && c.usage() == 0x01 && c.outLen() >= 21 && c.inLen() >= 21; })) {
-        HidDev d;
-        if (!d.Open(*c)) continue;
-        std::vector<BYTE> r;
-        // Only ask when a mouse sits in a receiver slot and is connected.
-        if (!UltraQuery(d, kUltraReceiverReport, 0x03, r)) continue;
-        bool connected = false;
-        for (int off : {3, 8, 13}) {  // payload offsets 2/7/12 (+1 for the report id): vid LE16, pid LE16, status
-            // A keyboard in the slot never answers B3 06 (checked on a Q6 Ultra 8K): it is not a mouse to wait for.
-            bool keyboard = UltraKeyboardName((USHORT)(r[off + 2] | (r[off + 3] << 8))) != nullptr;
-            connected = connected || (!keyboard && (r[off] | r[off + 1]) != 0 && r[off + 4] != 0);
+    for (const UltraLinkReceiver& rx : kUltraLinkReceivers) {
+        for (const HidColl* c : ctx.Find(rx.vid, rx.pid, [](const HidColl& c) { return c.page() == 0xFFC1 && c.usage() == 0x01 && c.outLen() >= 21 && c.inLen() >= 21; })) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            std::vector<BYTE> r;
+            // Only ask when a mouse sits in a receiver slot and is connected.
+            if (!UltraQuery(d, kUltraReceiverReport, 0x03, r)) continue;
+            bool connected = false;
+            for (int off : {3, 8, 13}) {  // payload offsets 2/7/12 (+1 for the report id): vid LE16, pid LE16, status
+                // A keyboard in the slot never answers B3 06 (checked on a Q6 Ultra 8K): it is not a mouse to wait for.
+                bool keyboard = UltraKeyboardName((USHORT)(r[off + 2] | (r[off + 3] << 8))) != nullptr;
+                connected = connected || (!keyboard && (r[off] | r[off + 1]) != 0 && r[off + 4] != 0);
+            }
+            if (!connected) continue;
+            if (!UltraQuery(d, kUltraMouseReport, 0x06, r)) continue;
+            BYTE power = r[20];  // payload byte 19
+            int percent = power & 0x7F;
+            if (percent < 1 || percent > 100) continue;
+            DeviceStatus s;
+            s.key = L"keychron:" + Hex4(rx.pid);
+            s.name = rx.name ? std::wstring(rx.name) : CleanName(HidProduct(*c));
+            s.kind = DeviceKind::Mouse;
+            s.via = L"2.4 GHz receiver";
+            s.percent = percent;
+            s.charging = (power & 0x80) != 0;
+            ctx.Add(s, rx.vid, rx.pid);
+            return;
         }
-        if (!connected) continue;
-        if (!UltraQuery(d, kUltraMouseReport, 0x06, r)) continue;
-        BYTE power = r[20];  // payload byte 19
-        int percent = power & 0x7F;
-        if (percent < 1 || percent > 100) continue;
-        DeviceStatus s;
-        s.key = L"keychron:" + Hex4(kUltraLink8k);
-        s.name = CleanName(HidProduct(*c));
-        s.kind = DeviceKind::Mouse;
-        s.via = L"2.4 GHz receiver";
-        s.percent = percent;
-        s.charging = (power & 0x80) != 0;
-        ctx.Add(s, 0x3434, kUltraLink8k);
-        return;
     }
 }
 

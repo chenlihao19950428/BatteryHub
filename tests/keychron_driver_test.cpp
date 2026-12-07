@@ -84,12 +84,13 @@ PollContext PollReceiver1k(const HidColl& c, std::vector<BYTE> reply) {
     featureQueued = false;
     return Poll(c, {});
 }
-// Ultra-Link 8K receiver (D028): vendor collection FFC1:0001 with numbered 64-byte reports.
-HidColl UltraCollection(USHORT page = 0xFFC1) {
+// Ultra-Link 8K receiver (D028) and the JZ M5's Wireless Link-KM receiver (362D:D107): vendor
+// collection FFC1:0001 with numbered 64-byte reports.
+HidColl UltraCollection(USHORT page = 0xFFC1, USHORT vid = 0x3434, USHORT pid = 0xD028) {
     HidColl c;
     c.path = L"keychron-ultra";
-    c.vid = 0x3434;
-    c.pid = 0xD028;
+    c.vid = vid;
+    c.pid = pid;
     c.caps.UsagePage = page;
     c.caps.Usage = 0x01;
     c.caps.InputReportByteLength = 64;
@@ -107,9 +108,10 @@ std::vector<BYTE> UltraReply(BYTE id, BYTE cmd, std::initializer_list<std::pair<
     return r;
 }
 // Receiver slots: [03] then per slot vid LE16, pid LE16, status at payload offsets 2/7/12.
-std::vector<BYTE> UltraSlots(int slot, BYTE status) {
+std::vector<BYTE> UltraSlots(int slot, BYTE status, USHORT vid = 0x3434, USHORT mousePid = 0xD049) {
     int off = 2 + slot * 5;
-    return UltraReply(0xB5, 0x03, { { off, 0x34 }, { off + 1, 0x34 }, { off + 2, 0x49 }, { off + 3, 0xD0 }, { off + 4, status } });
+    return UltraReply(0xB5, 0x03, { { off, (BYTE)vid }, { off + 1, (BYTE)(vid >> 8) }, { off + 2, (BYTE)mousePid },
+                                   { off + 3, (BYTE)(mousePid >> 8) }, { off + 4, status } });
 }
 const std::vector<BYTE> kUltraAskSlots = { 0xB5, 0x03 };
 const std::vector<BYTE> kUltraAskBase = { 0xB3, 0x06 };
@@ -361,6 +363,27 @@ int main() {
     ctx = Poll(ultra, { { { 0xB5, 0x03 }, UltraSlots(0, 1) } });
     assert(ctx.out.empty() && ctx.claimed.empty());
 
+    // JZ M5 (JD Jingzao) on its Wireless Link-KM receiver (362D:D107): the same 8k protocol. The
+    // receiver lists one mouse slot (vid 362D, pid D20F = the mouse's own id) and B3 06 answers with
+    // [B4][06]... and the power byte at payload 19. Checked against the device itself.
+    const auto jzm5 = UltraCollection(0xFFC1, 0x362D, 0xD107);
+    ctx = Poll(jzm5, { { { 0xB5, 0x03 }, UltraSlots(0, 1, 0x362D, 0xD20F) },
+                       { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0x06 } }) } });
+    assert((writes == std::vector<std::vector<BYTE>>{ kUltraAskSlots, kUltraAskBase }));
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"keychron:D107");
+    assert(ctx.out[0].percent == 6 && !ctx.out[0].charging);
+    assert(ctx.out[0].name == L"JZ M5 Wireless" && ctx.out[0].via == L"2.4 GHz receiver");
+    assert(ctx.out[0].kind == DeviceKind::Mouse && ctx.IsClaimed(0x362D, 0xD107));
+    // Charging sets bit 7: 0xA4 = charging at 36 %.
+    ctx = Poll(jzm5, { { { 0xB5, 0x03 }, UltraSlots(0, 1, 0x362D, 0xD20F) },
+                       { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0xA4 } }) } });
+    assert(ctx.out.size() == 1 && ctx.out[0].percent == 36 && ctx.out[0].charging);
+    // The 3434 ids are still the only ones the other paths look at: no FF60 traffic on the D107.
+    opens = 0;
+    ctx = PollAll({ jzm5, RawCollection(0xD107) }, { { { 0xB5, 0x03 }, UltraSlots(0, 1, 0x362D, 0xD20F) },
+                                                     { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0x06 } }) } });
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"keychron:D107");
+
     // Other collections on D028 (e.g. FF0B:0104) are not opened by the Ultra-Link path.
     opens = 0;
     ctx = Poll(UltraCollection(0xFF0B), { { { 0xB5, 0x03 }, UltraSlots(0, 1) } });
@@ -433,5 +456,5 @@ int main() {
     assert((writes == std::vector<std::vector<BYTE>>{ kRawAskSlots, kRawAskQmk }));
     assert(ctx.out.size() == 1 && ctx.out[0].key == L"keychron-kb:0A50" && ctx.out[0].name == L"Keychron K5 Max");
     assert(ctx.out[0].percent == 52 && ctx.out[0].millivolts == 3743 && ctx.out[0].charging);
-    std::puts("Keychron driver tests passed (4K Link, 8K Nordic, 1K receiver, Ultra-Link 8K, Ultra 8K keyboard, no battery, filtering).");
+    std::puts("Keychron driver tests passed (4K Link, 8K Nordic, 1K receiver, Ultra-Link 8K, JZ M5 D107, Ultra 8K keyboard, no battery, filtering).");
 }
